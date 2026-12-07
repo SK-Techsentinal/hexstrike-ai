@@ -94,11 +94,33 @@ logger = logging.getLogger(__name__)
 # Flask app configuration
 app = Flask(__name__, static_folder='assets', static_url_path='/assets')
 app.config['JSON_SORT_KEYS'] = False
-CORS(app)
 
 # API Configuration
 API_PORT = int(os.environ.get('HEXSTRIKE_PORT', 8888))
 API_HOST = os.environ.get('HEXSTRIKE_HOST', '127.0.0.1')
+
+# HX-1: This server runs arbitrary tools/commands, so it must never be
+# reachable cross-origin from a browser or exposed on the network unauthenticated.
+# - CORS is restricted to explicit origins (none by default), not "*".
+# - Every request requires an API key when HEXSTRIKE_API_KEY is set.
+_cors_origins = [o.strip() for o in os.environ.get('HEXSTRIKE_CORS_ORIGINS', '').split(',') if o.strip()]
+CORS(app, origins=_cors_origins, supports_credentials=False)
+
+HEXSTRIKE_API_KEY = os.environ.get('HEXSTRIKE_API_KEY', '')
+
+
+@app.before_request
+def _require_api_key():
+    from flask import request, jsonify
+    # Allow static assets and an unauthenticated health check through.
+    if request.path.startswith('/assets') or request.path == '/health':
+        return None
+    if not HEXSTRIKE_API_KEY:
+        # Fail closed: refuse to serve the command API until a key is configured.
+        return jsonify({"error": "Server locked: set HEXSTRIKE_API_KEY to enable the API."}), 503
+    if request.headers.get('X-API-Key') != HEXSTRIKE_API_KEY:
+        return jsonify({"error": "Unauthorized"}), 401
+    return None
 
 # ============================================================================
 # MODERN VISUAL ENGINE (v2.0 ENHANCEMENT)
@@ -17324,4 +17346,6 @@ if __name__ == "__main__":
         if line.strip():
             logger.info(line)
 
-    app.run(host="0.0.0.0", port=API_PORT, debug=DEBUG_MODE)
+    # Bind to API_HOST (127.0.0.1 by default), never 0.0.0.0, so the server
+    # isn't exposed on the network (HX-1).
+    app.run(host=API_HOST, port=API_PORT, debug=DEBUG_MODE)
